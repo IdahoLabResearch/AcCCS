@@ -1,3 +1,4 @@
+asn1tools==0.167.0
 cryptography==45.0.5
 expy @ git+https://github.com/IdahoLabResearch/EXPy@v1.0
 psutil==7.0.0

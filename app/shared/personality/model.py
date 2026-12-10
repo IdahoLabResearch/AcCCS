@@ -271,6 +271,162 @@ class _SECCResidual(Residual):
 
 
 # ---------------------------------------------------------------------------
+# ESDP discovery capabilities (EVCC only)
+# ---------------------------------------------------------------------------
+
+
+class ESDPChargingInterface(_StrictBase):
+    """The EV's conductive charging interface advertised through ESDP."""
+
+    charging_interface: Literal[
+        "iec-62196-2-type-1",
+        "iec-62196-2-type-2",
+        "iec-62196-2-type-4",
+        "iec-62196-3-aa",
+        "iec-62196-3-bb",
+        "iec-62196-3-ee",
+        "iec-62196-3-ff",
+        "iec-62196-3-gg",
+        "iec-62196-3-jj",
+        "iec-62196-3-hh",
+        "sae-j3400",
+    ] = "iec-62196-3-ee"
+    interface_type: Literal["socket-inlet", "connector-plug"] = "socket-inlet"
+
+
+class ESDPACChargingParameters(_StrictBase):
+    """Optional AC interface parameters; omitted for a DC-only EV."""
+
+    nominal_voltages_v: List[int] = Field(default_factory=lambda: [230], min_length=1)
+    grid_frequencies_hz: List[int] = Field(default_factory=lambda: [50], min_length=1)
+    number_of_phases: int = Field(default=3, ge=0, le=255)
+
+    @field_validator("nominal_voltages_v")
+    @classmethod
+    def _validate_nominal_voltages(cls, values: List[int]) -> List[int]:
+        if any(not 0 <= value <= 65535 for value in values):
+            raise ValueError("nominal_voltages_v entries must be in [0, 65535]")
+        return values
+
+    @field_validator("grid_frequencies_hz")
+    @classmethod
+    def _validate_grid_frequencies(cls, values: List[int]) -> List[int]:
+        if any(not 0 <= value <= 255 for value in values):
+            raise ValueError("grid_frequencies_hz entries must be in [0, 255]")
+        return values
+
+
+class ESDPEMSPInfo(_StrictBase):
+    """An eMSP identifier group and the authorization methods it supports."""
+
+    identifiers: List[str] = Field(min_length=1)
+    authorization_methods: List[Literal["eim", "pnc-2", "pnc-20"]] = Field(
+        min_length=1
+    )
+
+    @field_validator("identifiers")
+    @classmethod
+    def _validate_identifiers(cls, values: List[str]) -> List[str]:
+        if any(not value for value in values):
+            raise ValueError("identifiers must not contain empty strings")
+        return values
+
+
+class ESDPEVCharacteristics(_StrictBase):
+    """The EV characteristics required in the EVCC ESDP request."""
+
+    world_manufacturer_identifier: str = Field(default="1HG", min_length=3, max_length=3)
+    vehicle_descriptor_section: Optional[str] = Field(default=None, min_length=1)
+    vehicle_indicator_section: Optional[str] = Field(default=None, min_length=1)
+    evcc_software_version: Optional[str] = Field(default=None, min_length=1)
+
+
+class ESDPCapabilities(_StrictBase):
+    """ISO/PAS 15118-202 EVCC discovery values, separate from HLC messages."""
+
+    enabled: bool = True
+    max_v2gtp_message_size: int = Field(default=1220, ge=1220, le=65535)
+    multiplexed_enp: bool = False
+    charging_interface: ESDPChargingInterface = Field(default_factory=ESDPChargingInterface)
+    electrical_charging_systems: List[
+        Literal[
+            "iec61851-1-ed2",
+            "iec61851-1-ed3",
+            "iec61851-1-ed4",
+            "iec61851-23-ed1",
+            "iec61851-23-ed2",
+            "iec61851-23-ed3",
+            "iec61851-23-3-ed1",
+            "sae-j1772-201602",
+            "sae-j1772-201710",
+            "sae-j1772-202401",
+            "sae-j3068-202207",
+            "sae-j3068-202409",
+            "sae-j3400-202409",
+        ]
+    ] = Field(default_factory=lambda: ["iec61851-23-ed3"], min_length=1)
+    control_pilot_bcb_toggle_support: List[Literal["slacValidation", "wakeup"]] = Field(
+        default_factory=list
+    )
+    tls12_ca_root_key_identifiers: List[str] = Field(default_factory=list)
+    emsp_info: List[ESDPEMSPInfo] = Field(default_factory=list)
+    ac_charging_parameters: Optional[ESDPACChargingParameters] = None
+    maximum_contactor_celsius_temperature: int = Field(default=80, ge=0, le=65535)
+    ev_characteristics: ESDPEVCharacteristics = Field(default_factory=ESDPEVCharacteristics)
+
+    @field_validator("tls12_ca_root_key_identifiers")
+    @classmethod
+    def _validate_ca_root_key_identifiers(cls, values: List[str]) -> List[str]:
+        for value in values:
+            if len(value) != 40:
+                raise ValueError(
+                    "tls12_ca_root_key_identifiers entries must be 40 hexadecimal characters"
+                )
+            try:
+                bytes.fromhex(value)
+            except ValueError as exc:
+                raise ValueError(
+                    "tls12_ca_root_key_identifiers entries must be hexadecimal"
+                ) from exc
+        return values
+
+
+class ESDPEVSECharacteristics(_StrictBase):
+    """Optional SECC identity values emitted in an ESDP response."""
+
+    charge_point_operator: Optional[str] = Field(default=None, min_length=1)
+    manufacturer: Optional[str] = Field(default="AcCCS", min_length=1)
+    model: Optional[str] = Field(default=None, min_length=1)
+    serial_number: Optional[str] = Field(default=None, min_length=1)
+    firmware_version: Optional[str] = Field(default=None, min_length=1)
+
+
+class ESDPSECCCapabilities(_StrictBase):
+    """SECC-specific ESDP values; negotiated services stay in capabilities."""
+
+    enabled: bool = True
+    max_v2gtp_message_size: int = Field(default=1220, ge=1220, le=65535)
+    multiplexed_enp: bool = False
+    charging_interface: ESDPChargingInterface = Field(
+        default_factory=lambda: ESDPChargingInterface(interface_type="connector-plug")
+    )
+    electrical_charging_systems: List[
+        Literal[
+            "iec61851-1-ed2", "iec61851-1-ed3", "iec61851-1-ed4",
+            "iec61851-23-ed1", "iec61851-23-ed2", "iec61851-23-ed3",
+            "iec61851-23-3-ed1", "sae-j1772-201602", "sae-j1772-201710",
+            "sae-j1772-202401", "sae-j3068-202207", "sae-j3068-202409",
+            "sae-j3400-202409",
+        ]
+    ] = Field(default_factory=lambda: ["iec61851-23-ed3"], min_length=1)
+    ac_charging_parameters: Optional[ESDPACChargingParameters] = None
+    maximum_contactor_celsius_temperature: int = Field(default=80, ge=0, le=65535)
+    emsp_info: List[ESDPEMSPInfo] = Field(default_factory=list)
+    evse_characteristics: ESDPEVSECharacteristics = Field(
+        default_factory=ESDPEVSECharacteristics
+    )
+
+# ---------------------------------------------------------------------------
 # Role personalities
 # ---------------------------------------------------------------------------
 
@@ -347,14 +503,69 @@ class _PersonalityBase(_StrictBase):
 class EVCCPersonality(_PersonalityBase):
     role: Literal["evcc"] = "evcc"
 
+    # ESDP discovery has its own UDP/ASN.1 payloads; it is deliberately not a
+    # message_field_tree protocol subtree, which is reserved for negotiated HLC
+    # messages. The EVCC consumes this block in Slice 3; transport follows later.
+    esdp: ESDPCapabilities = Field(default_factory=ESDPCapabilities)
+
     # Per-role residual (with the acccs_evcc network default) — see
     # `_EVCCResidual` for why the interface default lives on the residual field
     # rather than a personality-level default_factory.
     residual: _EVCCResidual = Field(default_factory=_EVCCResidual)
 
+    @model_validator(mode="after")
+    def _validate_esdp_tls_profile(self) -> "EVCCPersonality":
+        """Validate ESDP derivation inputs owned by the shared capabilities."""
+
+        if not self.esdp.enabled:
+            return self
+
+        esdp_energy_services = {"AC", "DC", "AC_BPT", "DC_BPT"}
+        if not esdp_energy_services.intersection(
+            self.capabilities.supported_energy_services
+        ):
+            raise ValueError(
+                "ESDP requires an AC, DC, AC_BPT, or DC_BPT supported energy service"
+            )
+
+        supports_esdp_auth = "EIM" in self.capabilities.supported_auth_modes or (
+            "PNC" in self.capabilities.supported_auth_modes
+            and bool(
+                {"ISO_15118_2", "ISO_15118_20_AC", "ISO_15118_20_DC"}.intersection(
+                    self.capabilities.supported_protocols
+                )
+            )
+        )
+        if not supports_esdp_auth:
+            raise ValueError(
+                "ESDP requires EIM or PNC with an ISO 15118-2 or ISO 15118-20 protocol"
+            )
+
+        supports_iso15118_2 = "ISO_15118_2" in self.capabilities.supported_protocols
+        requests_tls = self.residual.tls.use_tls or self.residual.tls.enforce_tls
+        if self.esdp.tls12_ca_root_key_identifiers and (
+            not supports_iso15118_2 or not requests_tls
+        ):
+            raise ValueError(
+                "esdp.tls12_ca_root_key_identifiers requires ISO_15118_2 with TLS enabled"
+            )
+
+        if (
+            self.residual.tls.enforce_tls
+            and supports_iso15118_2
+            and not self.esdp.tls12_ca_root_key_identifiers
+        ):
+            raise ValueError(
+                "esdp.tls12_ca_root_key_identifiers is required when ESDP "
+                "enforces TLS for ISO_15118_2"
+            )
+        return self
+
 
 class SECCPersonality(_PersonalityBase):
     role: Literal["secc"] = "secc"
+
+    esdp: ESDPSECCCapabilities = Field(default_factory=ESDPSECCCapabilities)
 
     residual: _SECCResidual = Field(default_factory=_SECCResidual)
 

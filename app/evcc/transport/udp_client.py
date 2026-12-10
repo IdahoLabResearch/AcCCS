@@ -3,6 +3,7 @@ import logging
 import socket
 import struct
 from asyncio import DatagramProtocol, DatagramTransport
+from sys import platform
 from typing import Optional, Tuple
 
 from app.shared.messages.timeouts import Timeouts
@@ -32,16 +33,28 @@ class UDPClient(DatagramProtocol):
     https://docs.python.org/3/library/asyncio-protocol.html
     """
 
-    def __init__(self, session_handler_queue: asyncio.Queue, iface: str):
+    def __init__(
+        self,
+        session_handler_queue: asyncio.Queue,
+        iface: str,
+        local_port: Optional[int] = None,
+        multicast_loopback: bool = True,
+    ):
         self._session_handler_queue: asyncio.Queue = session_handler_queue
         # Indication whether or not the UDP client connection is open or closed
         self.started: bool = False
         self._rcv_queue: asyncio.Queue = asyncio.Queue()
         self._transport: Optional[DatagramTransport] = None
         self.iface = iface
+        self.local_port = local_port
+        self.multicast_loopback = multicast_loopback
 
     @staticmethod
-    def _create_socket(iface: str) -> socket.socket:
+    def _create_socket(
+        iface: str,
+        local_port: Optional[int] = None,
+        multicast_loopback: bool = True,
+    ) -> socket.socket:
         """
         This method creates an IPv6 socket configured to send multicast datagrams
         """
@@ -58,6 +71,11 @@ class UDPClient(DatagramProtocol):
         # for messages to 1 so they do not go past the local network segment.
         ttl = struct.pack("@i", 1)
         sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, ttl)
+        sock.setsockopt(
+            socket.IPPROTO_IPV6,
+            socket.IPV6_MULTICAST_LOOP,
+            int(multicast_loopback),
+        )
 
         # Restrict multicast operation to the given interface
         # The IP_MULTICAST_IF or IPV6_MULTICAST_IF settings tell the socket
@@ -66,6 +84,27 @@ class UDPClient(DatagramProtocol):
         # interface(s) the socket receives multicast packets from.
         interface_index = socket.if_nametoindex(iface)
         sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, interface_index)
+
+        if local_port is not None:
+            # ESDP requires both peers to use UDP/15202.  When AcCCS runs its
+            # EVCC and SECC over the repository's veth pair in one network
+            # namespace, a wildcard EVCC bind would therefore reserve the
+            # SECC's port too.  Scope the bind to the EVCC interface just as
+            # UDPServer scopes the SECC listener.
+            if platform == "darwin":
+                from app.shared.network import get_link_local_addr
+
+                local_address = get_link_local_addr(iface)
+                sock.bind((str(local_address), local_port, 0, interface_index))
+            else:
+                if not hasattr(socket, "SO_BINDTODEVICE"):
+                    socket.SO_BINDTODEVICE = 25
+                sock.setsockopt(
+                    socket.SOL_SOCKET,
+                    socket.SO_BINDTODEVICE,
+                    (iface + "\0").encode("ascii"),
+                )
+                sock.bind(("::", local_port))
 
         return sock
 
@@ -79,7 +118,11 @@ class UDPClient(DatagramProtocol):
         loop = asyncio.get_running_loop()
         self._transport, _ = await loop.create_datagram_endpoint(
             protocol_factory=lambda: self,
-            sock=self._create_socket(self.iface),
+            sock=self._create_socket(
+                self.iface,
+                self.local_port,
+                self.multicast_loopback,
+            ),
         )
 
     def connection_made(self, transport):
@@ -117,7 +160,11 @@ class UDPClient(DatagramProtocol):
         logger.exception(f"Client closed: {exc}")
         self.started = False
 
-    def send(self, message: V2GTPMessage):
+    def send(
+        self,
+        message: V2GTPMessage,
+        destination: Tuple[str, int] = (SDP_MULTICAST_GROUP, SDP_SERVER_PORT),
+    ):
         """
         This method will send the payload over the udp socket and right after
         will spawn a task in the event loop, awaiting for a specified time
@@ -163,11 +210,25 @@ class UDPClient(DatagramProtocol):
         getting a message from the queue and putting it back over and over
         until the time expires? We have to test that
         """
-        self._transport.sendto(
-            message.to_bytes(), (SDP_MULTICAST_GROUP, SDP_SERVER_PORT)
-        )
+        if self._transport is None:
+            raise RuntimeError("UDP client has not been started")
+        self._transport.sendto(message.to_bytes(), destination)
 
-        logger.debug(f"Message sent: {message}")
+        logger.debug("Message sent to %s: %s", destination, message)
+
+    async def exchange(
+        self, message: V2GTPMessage, destination: Tuple[str, int], timeout: float
+    ) -> UDPPacketNotification:
+        """Send one datagram and return the next received datagram directly."""
+
+        self.send(message, destination)
+        return await self.receive_packet(timeout)
+
+    async def receive_packet(self, timeout: float) -> UDPPacketNotification:
+        """Return the next datagram without transmitting another request."""
+
+        udp_packet, _ = await asyncio.wait_for(self._rcv_queue.get(), timeout=timeout)
+        return udp_packet
 
     async def receive(self):
         try:

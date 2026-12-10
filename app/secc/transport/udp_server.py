@@ -37,9 +37,12 @@ class UDPServer(asyncio.DatagramProtocol):
     https://docs.python.org/3/library/asyncio-protocol.html
     """
 
-    def __init__(self, session_handler_queue: asyncio.Queue, iface: str):
+    def __init__(
+        self, session_handler_queue: asyncio.Queue, iface: str, local_port: int = SDP_SERVER_PORT
+    ):
         self.started: bool = False
         self.iface = iface
+        self.local_port = local_port
         self._session_handler_queue: asyncio.Queue = session_handler_queue
         self._rcv_queue: asyncio.Queue = asyncio.Queue()
         self._transport: Optional[DatagramTransport] = None
@@ -51,7 +54,7 @@ class UDPServer(asyncio.DatagramProtocol):
         self.pause_server: bool = False
 
     @staticmethod
-    async def _create_socket(iface: str) -> socket.socket:
+    async def _create_socket(iface: str, local_port: int = SDP_SERVER_PORT) -> socket.socket:
         """
         This method is necessary because Python does not allow
         async def __init__.
@@ -74,7 +77,7 @@ class UDPServer(asyncio.DatagramProtocol):
         # https://linux.die.net/man/7/socket
         # https://stackoverflow.com/questions/20616029/os-x-equivalent-of-so-bindtodevice # noqa
         if platform == "darwin":
-            full_ipv6_address = await get_link_local_full_addr(SDP_SERVER_PORT, iface)
+            full_ipv6_address = await get_link_local_full_addr(local_port, iface)
             sock.bind(full_ipv6_address)
         else:
             # Required if running on a Linux VM on Windows
@@ -87,7 +90,7 @@ class UDPServer(asyncio.DatagramProtocol):
                 socket.SO_BINDTODEVICE,
                 (iface + "\0").encode("ascii"),
             )
-            sock.bind(("", SDP_SERVER_PORT))
+            sock.bind(("", local_port))
 
         # After the regular socket is created and bound to a port, it can be
         # added to the multicast group by using setsockopt() to set the
@@ -121,13 +124,13 @@ class UDPServer(asyncio.DatagramProtocol):
             # DatagramTransport is a subclass of BaseTransport,
             # which is not recognized by mypy
             lambda: self,
-            sock=await self._create_socket(self.iface),
+            sock=await self._create_socket(self.iface, self.local_port),
         )
 
         logger.info(
             "UDP server started at address "
             f"{SDP_MULTICAST_GROUP}%{self.iface} "
-            f"and port {SDP_SERVER_PORT}"
+            f"and port {self.local_port}"
         )
         ready_event.set()
         # Own the receive task so `close()` can cancel it cleanly at the end of

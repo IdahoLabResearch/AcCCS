@@ -16,10 +16,20 @@ at once, i.e. creating, storing, and deleting those sessions as needed.
 import os, asyncio, logging, socket, nmap, threading
 from datetime import datetime
 from asyncio.streams import StreamReader, StreamWriter
+from ipaddress import IPv6Address
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from app.secc.controller.ev_data import EVSessionContext15118
 from app.secc.controller.interface import EVSEControllerInterface, ServiceStatus
+from app.secc.esdp import (
+    ESDPPeerRegistry,
+    accept_esdp_request,
+    accept_esdp_setup_request,
+    build_esdp_response,
+    esdp_response_fits_peer_limit,
+    is_esdp_response_payload_type,
+    validate_esdp_request_datagram,
+)
 from app.secc.failed_responses import (
     init_failed_responses_din_spec_70121,
     init_failed_responses_iso_v2,
@@ -56,8 +66,10 @@ from app.shared.messages.sdp import (
     Security,
     create_sdp_response,
 )
+from app.shared.messages.esdp import MultiplexedENP
 from app.shared.messages.timeouts import Timeouts
 from app.shared.messages.v2gtp import V2GTPMessage
+from app.shared.network import ESDP_SERVER_PORT
 from app.shared.notifications import (
     StopNotification,
     TCPClientNotification,
@@ -182,6 +194,7 @@ class CommunicationSessionHandler:
         self, config: Config, codec: EXPyEXICodec, evse_controller: EVSEControllerInterface
     ):
         self.udp_server: Optional[UDPServer] = None
+        self.esdp_server: Optional[UDPServer] = None
         self.tcp_server: Optional[TCPServer] = None
         self.tcp_server_handler: Optional[asyncio.Task[Any]] = None
         self.nmap_scanner: threading.Thread = None
@@ -201,6 +214,7 @@ class CommunicationSessionHandler:
 
         # Store the ip of the peer
         self._current_peer_ip: Optional[str] = None
+        self._esdp_peers = ESDPPeerRegistry()
 
         # The comm_sessions dict keys are of type str (the IPv6 address), the
         # values are a tuple containing the SECCCommunicationSession and the
@@ -220,11 +234,21 @@ class CommunicationSessionHandler:
         """
 
         udp_task: Optional[asyncio.Task] = None
+        esdp_udp_task: Optional[asyncio.Task] = None
         if start_udp_server:
             self.udp_server = UDPServer(self._rcv_queue, iface)
             udp_ready_event: asyncio.Event = asyncio.Event()
             self.status_event_list.append(udp_ready_event)
             udp_task = asyncio.create_task(self.udp_server.start(udp_ready_event))
+            if getattr(getattr(self.config, "esdp", None), "enabled", False):
+                self.esdp_server = UDPServer(
+                    self._rcv_queue, iface, local_port=ESDP_SERVER_PORT
+                )
+                esdp_ready_event = asyncio.Event()
+                self.status_event_list.append(esdp_ready_event)
+                esdp_udp_task = asyncio.create_task(
+                    self.esdp_server.start(esdp_ready_event)
+                )
         else:
             logger.info(f"UDP server disabled on {iface}")
 
@@ -252,6 +276,8 @@ class CommunicationSessionHandler:
         background_tasks = [status_task]
         if udp_task is not None:
             background_tasks.append(udp_task)
+        if esdp_udp_task is not None:
+            background_tasks.append(esdp_udp_task)
         try:
             await self._supervise_session_cycle(rcv_task, background_tasks)
         finally:
@@ -262,7 +288,7 @@ class CommunicationSessionHandler:
             # pending task or an unretrieved exception at teardown.
             await self._settle_task(rcv_task)
             await self._settle_task(status_task)
-            await self._shutdown_servers(udp_task)
+            await self._shutdown_servers(udp_task, esdp_udp_task)
 
     async def _supervise_session_cycle(
         self,
@@ -370,6 +396,8 @@ class CommunicationSessionHandler:
                 elif isinstance(notification, TCPClientNotification):
                     if self.udp_server:
                         self.udp_server.pause_udp_server()
+                    if self.esdp_server:
+                        self.esdp_server.pause_udp_server()
                     logger.info(
                         "TCP client connected, client address is "
                         f"{notification.ip_address}."
@@ -479,10 +507,17 @@ class CommunicationSessionHandler:
 
         self.tcp_server_handler = None
         self._current_peer_ip = None
+        self._esdp_peers.clear()
         if self.udp_server:
             self.udp_server.resume_udp_server()
+        if self.esdp_server:
+            self.esdp_server.resume_udp_server()
 
-    async def _shutdown_servers(self, udp_task: Optional[asyncio.Task] = None):
+    async def _shutdown_servers(
+        self,
+        udp_task: Optional[asyncio.Task] = None,
+        esdp_udp_task: Optional[asyncio.Task] = None,
+    ):
         """Tear down this cycle's TCP/UDP servers so the next cycle re-binds clean.
 
         Called when the receive loop returns at the end of a session cycle
@@ -502,12 +537,16 @@ class CommunicationSessionHandler:
             self.tcp_server_handler = None
         if self.udp_server is not None:
             self.udp_server.close()
+        if self.esdp_server is not None:
+            self.esdp_server.close()
+        self._esdp_peers.clear()
         # `close()` above cancels the server's own receive task; settling the
         # `start()` task here lets it finish cleanly rather than being orphaned.
         # `_settle_task` (not `cancel_task`) so a UDP server that already failed
         # to bind — the task is done with its bind error, already surfaced by
         # the supervisor — is drained here instead of re-raising mid-teardown.
         await self._settle_task(udp_task)
+        await self._settle_task(esdp_udp_task)
 
     async def start_tcp_server(self, with_tls: bool):
         if self.tcp_server_handler:
@@ -556,6 +595,13 @@ class CommunicationSessionHandler:
         PPD (pairing and positioning device -> ACD-pantograph in ISO 15118-20)
         """
 
+        if not validate_esdp_request_datagram(
+            message.data,
+            message.addr,
+            self.config.esdp.max_v2gtp_message_size,
+        ):
+            return
+
         try:
             v2gtp_msg = V2GTPMessage.from_bytes(Protocol.UNKNOWN, message.data)
         except InvalidV2GTPMessageError as exc:
@@ -577,6 +623,18 @@ class CommunicationSessionHandler:
                         f"{v2gtp_msg.payload.hex()}"
                     )
                     return
+            elif v2gtp_msg.payload_type == ISOV2PayloadTypes.ESDP_SETUP_REQUEST:
+                await self._process_esdp_setup_request(v2gtp_msg, message)
+                return
+            elif v2gtp_msg.payload_type == ISOV2PayloadTypes.ESDP_REQUEST:
+                await self._process_esdp_request(v2gtp_msg, message)
+                return
+            elif is_esdp_response_payload_type(v2gtp_msg.payload_type):
+                logger.debug(
+                    "Ignoring ESDP response payload type %#06x received by SECC",
+                    v2gtp_msg.payload_type,
+                )
+                return
             elif v2gtp_msg.payload_type == ISOV20PayloadTypes.SDP_REQUEST_WIRELESS:
                 raise NotImplementedError(
                     "The incoming datagram seems to be an SECC Discovery request "
@@ -599,3 +657,51 @@ class CommunicationSessionHandler:
             logger.info(f"Sending SDPResponse: {sdp_response}")
 
             self.udp_server.send(v2gtp_msg, message.addr)
+
+    async def _process_esdp_setup_request(
+        self, message: V2GTPMessage, packet: UDPPacketNotification
+    ) -> None:
+        if self.esdp_server is None:
+            return
+        response = accept_esdp_setup_request(
+            message,
+            packet.addr,
+            self._esdp_peers,
+            self.config.esdp.max_v2gtp_message_size,
+            (
+                MultiplexedENP.SUPPORTED
+                if self.config.esdp.multiplexed_enp
+                else MultiplexedENP.NOT_SUPPORTED
+            ),
+        )
+        if response is not None:
+            self.esdp_server.send(response, packet.addr)
+
+    async def _process_esdp_request(
+        self, message: V2GTPMessage, packet: UDPPacketNotification
+    ) -> None:
+        if (
+            self.esdp_server is None
+            or self.tcp_server is None
+            or self.tcp_server.server is None
+        ):
+            logger.warning("Ignoring ESDPReq before SDP has established a TCP endpoint")
+            return
+        accepted = accept_esdp_request(message, packet.addr, self._esdp_peers)
+        if accepted is None:
+            return
+        _, peer_max_size = accepted
+        response = build_esdp_response(
+            self.config,
+            IPv6Address(self.tcp_server.ipv6_address_host),
+            self.tcp_server.port,
+            self.tcp_server.is_tls_enabled,
+            await self.evse_controller.get_evse_id(Protocol.UNKNOWN),
+        )
+        encoded = V2GTPMessage(
+            Protocol.UNKNOWN, response.payload_type, response.to_payload()
+        )
+        if not esdp_response_fits_peer_limit(encoded, peer_max_size):
+            logger.warning("ESDPRes exceeds the EVCC maximum V2GTP message size")
+            return
+        self.esdp_server.send(encoded, packet.addr)

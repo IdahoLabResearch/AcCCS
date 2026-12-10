@@ -55,3 +55,21 @@ residual:
     use_cpo_backend: false
 message_field_tree: {}
 role: secc
+esdp:
+  enabled: true
+  max_v2gtp_message_size: 1220
+  multiplexed_enp: false
+  charging_interface:
+    charging_interface: iec-62196-3-ee
+    interface_type: connector-plug
+  electrical_charging_systems:
+  - iec61851-23-ed3
+  ac_charging_parameters: null
+  maximum_contactor_celsius_temperature: 80
+  emsp_info: []
+  evse_characteristics:
+    charge_point_operator: null
+    manufacturer: AcCCS
+    model: null
+    serial_number: null
+    firmware_version: null

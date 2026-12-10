@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 SDP_MULTICAST_GROUP = "FF02::1"
 SDP_SERVER_PORT = 15118
+ESDP_SERVER_PORT = 15202
 
 
 def get_link_local_addr(nic: str) -> Union[IPv6Address, None]:

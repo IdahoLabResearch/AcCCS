@@ -19,6 +19,7 @@ from typing import Coroutine, List, Optional, Tuple, Union
 from pydantic import ValidationError
 
 from app.evcc.controller.interface import EVControllerInterface
+from app.evcc.esdp_discovery import ESDPDiscovery
 from app.evcc.evcc_config import EVCCConfig
 from app.evcc.transport.tcp_client import TCPClient
 from app.evcc.transport.udp_client import UDPClient
@@ -60,6 +61,7 @@ from app.shared.messages.iso15118_20.common_types import Processing
 from app.shared.messages.sdp import SDPRequest, SDPResponse, Security, Transport
 from app.shared.messages.timeouts import Timeouts
 from app.shared.messages.v2gtp import V2GTPMessage
+from app.shared.network import ESDP_SERVER_PORT
 from app.shared.notifications import (
     ReceiveTimeoutNotification,
     StopNotification,
@@ -289,6 +291,7 @@ class CommunicationSessionHandler:
     ):
         self.list_of_tasks: List[Coroutine] = []
         self.udp_client: UDPClient = None
+        self.esdp_client: UDPClient = None
         self.tcp_client: TCPClient = None
         self.tls_client: bool = None
         self.nmap_scanner: threading.Thread = None
@@ -327,6 +330,14 @@ class CommunicationSessionHandler:
             self.get_from_rcv_queue(self._rcv_queue),
             self.restart_sdp(True),
         ]
+        if self.config.esdp.enabled:
+            self.esdp_client = UDPClient(
+                asyncio.Queue(),
+                self.iface,
+                local_port=ESDP_SERVER_PORT,
+                multicast_loopback=False,
+            )
+            self.list_of_tasks.append(self.esdp_client.start())
 
         logger.info("Communication session handler started")
 
@@ -340,6 +351,8 @@ class CommunicationSessionHandler:
         finally:
             if self.udp_client is not None:
                 self.udp_client.close()
+            if self.esdp_client is not None:
+                self.esdp_client.close()
 
     async def send_sdp(self):
         """
@@ -580,6 +593,22 @@ class CommunicationSessionHandler:
             )
             await self.restart_sdp(True)
             return
+
+        if self.config.esdp.enabled and self.esdp_client is not None:
+            while not self.esdp_client.started:
+                await asyncio.sleep(0.01)
+            endpoint = await ESDPDiscovery(self.config, self.esdp_client).discover()
+            if endpoint is not None:
+                try:
+                    await self.start_comm_session(
+                        endpoint.host, endpoint.port, endpoint.is_tls
+                    )
+                    return
+                except Exception as exc:
+                    logger.warning(
+                        "ESDP endpoint connection failed; falling back to SDP endpoint: %s",
+                        exc,
+                    )
 
         await self.start_comm_session(host, port, secc_signals_tls)
 
