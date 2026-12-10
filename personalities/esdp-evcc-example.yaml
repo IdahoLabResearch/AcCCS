@@ -1,0 +1,48 @@
+# ESDP EVCC example with every optional discovery field populated.
+#
+# This is an authoring reference, not a hardware profile. It extends the stock
+# EVCC defaults so ChargingServiceExtension continues to be generated from the
+# shared capabilities and TLS posture. The TLS root-key identifier below is
+# syntactically valid but must be replaced with the SHA-1 identifier of the
+# configured ISO 15118-2 V2G root certificate before use with a real SECC.
+extends: default-evcc
+role: evcc
+esdp:
+  # Set false to keep the values but skip ESDP discovery in the future transport.
+  enabled: true
+  # Includes the V2GTP header and must be between 1220 and 65535.
+  max_v2gtp_message_size: 4096
+  # ENP multiplexing is negotiated here; ENP transport is not implemented yet.
+  multiplexed_enp: true
+  charging_interface:
+    charging_interface: iec-62196-3-ee
+    interface_type: socket-inlet
+  electrical_charging_systems:
+  - iec61851-23-ed3
+  - iec61851-1-ed4
+  control_pilot_bcb_toggle_support:
+  - slacValidation
+  - wakeup
+  # One 40-hex-character SHA-1 identifier per trusted ISO 15118-2 V2G root.
+  tls12_ca_root_key_identifiers:
+  - 00112233445566778899aabbccddeeff00112233
+  emsp_info:
+  - identifiers:
+    - DEABC
+    - DE*ABC
+    authorization_methods:
+    - pnc-2
+  ac_charging_parameters:
+    nominal_voltages_v:
+    - 230
+    - 400
+    grid_frequencies_hz:
+    - 50
+    - 60
+    number_of_phases: 3
+  maximum_contactor_celsius_temperature: 85
+  ev_characteristics:
+    world_manufacturer_identifier: WVW
+    vehicle_descriptor_section: EXAMPLE
+    vehicle_indicator_section: DEMO
+    evcc_software_version: 0.1.0

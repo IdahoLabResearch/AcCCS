@@ -5,11 +5,11 @@
 # baseline is already EIM / no-TLS, so this only supplies the vehicle's
 # target-voltage/current start values (the config-driven carve-out that seeds the
 # first PreCharge / CurrentDemand before the runtime charge controller ramps real
-# targets). Every wire value — the DC envelope, the SOC pins — is inherited from
-# the tree-backed baseline, the vehicle-side analogue of the thin
+# targets) and its explicit ESDP identity/capabilities. Every HLC wire value —
+# the DC envelope, the SOC pins — is inherited from the tree-backed baseline, the vehicle-side analogue of the thin
 # `iso2_eim_dc-secc.yaml`. With the pre-tree `power`/`identity` sections deleted
-# (#102) the ramp seeds live in `residual.charge_ramp`; the EVCCID is
-# runtime-derived (NIC MAC on ISO-2).
+# (#102), the ramp seeds live in `residual.charge_ramp`; the ISO-2 EVCCID remains
+# runtime-derived from the NIC MAC.
 #
 # Run an ISO-2 EIM session (TLS is off for EIM, so no PKI needed):
 #   python run_secc.py --config iso2_eim_dc-secc --virtual
@@ -23,3 +23,44 @@ residual:
     # target_current < 2 A (IEC 61851-23 CC.5.2 inrush limit).
     target_voltage_v: 400.0
     target_current_a: 1.5
+
+# ESDP values are explicit for this device profile rather than inherited from
+# the generic EVCC model. They describe the lab EV emulator used for the
+# ISO-2/EIM/DC interoperability tests.
+esdp:
+  enabled: true
+  # Full V2GTP message size accepted by this EVCC, including the 8-byte header.
+  max_v2gtp_message_size: 4096
+  # AcCCS does not currently implement multiplexed ENP transport.
+  multiplexed_enp: false
+  charging_interface:
+    # CCS1 vehicle inlet; the EVSE side should advertise the complementary plug.
+    charging_interface: iec-62196-3-ee
+    interface_type: socket-inlet
+  # Match the IEC 61851 editions advertised by the EVerest SIL SECC while
+  # retaining both the general and DC-system declarations.
+  electrical_charging_systems:
+    - iec61851-1-ed3
+    - iec61851-23-ed2
+  # Do not advertise BCB behavior until the AcCCS EVCC implements it.
+  control_pilot_bcb_toggle_support: []
+  # This profile is EIM/no-TLS, so no TLS root identifiers are advertised.
+  tls12_ca_root_key_identifiers: []
+  # Lab eMSP identifiers following the USINL convention used by the Switch
+  # EVCC examples. Bind them to EIM here; pnc-2 belongs in the PnC profile.
+  emsp_info:
+    - identifiers:
+        - USINL
+        - US*INL
+      authorization_methods:
+        - eim
+  # This is a DC-only personality.
+  ac_charging_parameters: null
+  maximum_contactor_celsius_temperature: 80
+  ev_characteristics:
+    # Test identity for the INL AcCCS emulator; replace with production vehicle
+    # identity data if this profile is repurposed for a real EV.
+    world_manufacturer_identifier: INL
+    vehicle_descriptor_section: ACCCS1
+    vehicle_indicator_section: "00000001"
+    evcc_software_version: AcCCS-dev

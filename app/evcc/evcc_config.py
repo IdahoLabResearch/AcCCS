@@ -14,7 +14,7 @@ from app.shared.messages.enums import (
     Protocol,
     ServiceV20,
 )
-from app.shared.personality.model import EVCCPersonality
+from app.shared.personality.model import ESDPCapabilities, EVCCPersonality
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +22,8 @@ logger = logging.getLogger(__name__)
 class EVCCConfig(BaseModel):
     """Per-session EVCC capabilities and posture.
 
-    Slice 1 of ADR-0001: this model is now built from an `EVCCPersonality`
-    via `EVCCConfig.from_personality()`. The on-disk JSON config files
-    under `app/shared/examples/evcc/` are gone (deleted in the hard cutover).
-    The field surface is unchanged so the rest of the codebase doesn't move.
+    This model is now built from an `EVCCPersonality`
+    via `EVCCConfig.from_personality()`.
     """
 
     # The order in which the protocols are listed here determines the
@@ -34,8 +32,15 @@ class EVCCConfig(BaseModel):
     supported_protocols: Optional[List[Protocol]] = None
     supported_energy_services: Optional[List[ServiceV20]] = None
     supported_auth_modes: Optional[List[AuthEnum]] = None
+    # The personality's raw capability strings, kept beside the resolved enums
+    # because ESDP (pre-HLC discovery) needs the unresolved names, e.g. to tell
+    # ISO_15118_20_AC from ISO_15118_20_DC. Mirrors SECCConfig.
+    raw_supported_protocols: Optional[List[str]] = None
+    raw_supported_energy_services: Optional[List[str]] = None
+    raw_supported_auth_modes: Optional[List[str]] = None
 
     is_cert_install_needed: bool = False
+    enable_tls_1_3: bool = True
     use_tls: Optional[bool] = True
     sdp_retry_cycles: Optional[int] = 1
     # ISO 15118-20 only.
@@ -60,6 +65,10 @@ class EVCCConfig(BaseModel):
     ev_dc_remaining_time_to_full_soc_s: int = 100
     ev_dc_remaining_time_to_bulk_soc_s: int = 80
 
+    # ISO/PAS 15118-202 ESDP discovery values. They are not an ISO 15118 HLC
+    # message tree because discovery precedes application-protocol negotiation.
+    esdp: ESDPCapabilities = Field(default_factory=ESDPCapabilities)
+
     # The [[message field tree]] (ADR-0006): per-message, per-field emitted wire
     # values, carried through from the personality so the EVCC DIN states can
     # apply construction-time substitution onto each outbound `*Req` (#74, the
@@ -81,7 +90,11 @@ class EVCCConfig(BaseModel):
             supported_protocols=caps.resolved_protocols(),
             supported_energy_services=caps.resolved_energy_services(),
             supported_auth_modes=caps.resolved_auth_modes(),
+            raw_supported_protocols=list(caps.supported_protocols),
+            raw_supported_energy_services=list(caps.supported_energy_services),
+            raw_supported_auth_modes=list(caps.supported_auth_modes),
             is_cert_install_needed=caps.is_cert_install_needed,
+            enable_tls_1_3=tls.enable_tls_1_3,
             use_tls=tls.use_tls,
             sdp_retry_cycles=tls.sdp_retry_cycles,
             enforce_tls=tls.enforce_tls,
@@ -93,6 +106,7 @@ class EVCCConfig(BaseModel):
             ev_dc_target_current_a=ramp.target_current_a,
             ev_dc_remaining_time_to_full_soc_s=ramp.remaining_time_to_full_soc_s,
             ev_dc_remaining_time_to_bulk_soc_s=ramp.remaining_time_to_bulk_soc_s,
+            esdp=personality.esdp,
             message_field_tree=personality.message_field_tree,
         )
 
@@ -113,6 +127,229 @@ class EVCCConfig(BaseModel):
                 logger.info(f"{key:30}: {value}")
 
         return ev_config
+
+    def build_esdp_extensions(self):
+        """Build the configured EVCC ESDP request extensions without transport."""
+
+        from app.shared.esdp.codec import ESDPExtensionID, encode_extension
+
+        if not self.esdp.enabled:
+            return []
+
+        extensions = [
+            encode_extension(
+                ESDPExtensionID.CHARGING_INTERFACE,
+                {
+                    "chargingInterface": self.esdp.charging_interface.charging_interface,
+                    "interfaceType": self.esdp.charging_interface.interface_type,
+                },
+            ),
+            encode_extension(
+                ESDPExtensionID.ELECTRICAL_CHARGING_SYSTEM,
+                {
+                    "electricalChargingSystemsList": self.esdp.electrical_charging_systems,
+                    **(
+                        {
+                            "controlPilotBCBToggleSupport": (
+                                self.esdp.control_pilot_bcb_toggle_support
+                            )
+                        }
+                        if self.esdp.control_pilot_bcb_toggle_support
+                        else {}
+                    ),
+                },
+            ),
+        ]
+        if self._uses_esdp_tls12():
+            extensions.append(
+                encode_extension(
+                    ESDPExtensionID.TLS12_INFO,
+                    {
+                        "caRootKeyIdentifiersList": [
+                            bytes.fromhex(value)
+                            for value in self.esdp.tls12_ca_root_key_identifiers
+                        ]
+                    },
+                )
+            )
+
+        charging_services = self._build_esdp_charging_services()
+        extensions.append(
+            encode_extension(
+                ESDPExtensionID.CHARGING_SERVICE,
+                {"chargingServiceTuplesList": charging_services},
+            )
+        )
+
+        if self.esdp.emsp_info:
+            extensions.append(
+                encode_extension(
+                    ESDPExtensionID.EMSP_INFO,
+                    {
+                        "emspIdentifiersTuplesList": [
+                            {
+                                "emspIdentifiersList": item.identifiers,
+                                "authorizationMethodsList": item.authorization_methods,
+                            }
+                            for item in self.esdp.emsp_info
+                        ]
+                    },
+                )
+            )
+        if self.esdp.ac_charging_parameters is not None:
+            ac_parameters = self.esdp.ac_charging_parameters
+            extensions.append(
+                encode_extension(
+                    ESDPExtensionID.AC_CHARGING_PARAMETERS,
+                    {
+                        "nominalVoltageList": ac_parameters.nominal_voltages_v,
+                        "gridFrequencyList": ac_parameters.grid_frequencies_hz,
+                        "numberOfPhases": ac_parameters.number_of_phases,
+                    },
+                )
+            )
+        extensions.extend(
+            [
+                encode_extension(
+                    ESDPExtensionID.CONDUCTIVE_CHARGING_INTERFACE_LIMITATIONS,
+                    {
+                        "maximumContactorCelsiusTemperature": (
+                            self.esdp.maximum_contactor_celsius_temperature
+                        )
+                    },
+                ),
+                encode_extension(
+                    ESDPExtensionID.EV_CHARACTERISTICS,
+                    {
+                        "worldManufacturerIdentifier": (
+                            self.esdp.ev_characteristics.world_manufacturer_identifier
+                        ),
+                        **(
+                            {
+                                "vehicleDescriptorSection": (
+                                    self.esdp.ev_characteristics.vehicle_descriptor_section
+                                )
+                            }
+                            if self.esdp.ev_characteristics.vehicle_descriptor_section
+                            else {}
+                        ),
+                        **(
+                            {
+                                "vehicleIndicatorSection": (
+                                    self.esdp.ev_characteristics.vehicle_indicator_section
+                                )
+                            }
+                            if self.esdp.ev_characteristics.vehicle_indicator_section
+                            else {}
+                        ),
+                        **(
+                            {
+                                "evccSoftwareVersion": (
+                                    self.esdp.ev_characteristics.evcc_software_version
+                                )
+                            }
+                            if self.esdp.ev_characteristics.evcc_software_version
+                            else {}
+                        ),
+                    },
+                ),
+            ]
+        )
+        return extensions
+
+    def _build_esdp_charging_services(self):
+        """Derive ESDP services from the personality's shared capabilities."""
+
+        protocol_to_hlc = {
+            "DIN_SPEC_70121": "din-spec-70121-2014",
+            "ISO_15118_2": "iso-15118-2-2014",
+            "ISO_15118_20_AC": "iso-15118-20-2022",
+            "ISO_15118_20_DC": "iso-15118-20-2022",
+        }
+        energy_service_to_mode = {
+            "DC": "dc",
+            "AC": "ac",
+            "DC_BPT": "dc-bpt",
+            "AC_BPT": "ac-bpt",
+        }
+        energy_transfer_modes = list(
+            dict.fromkeys(
+                energy_service_to_mode[service]
+                for service in self.raw_supported_energy_services or []
+                if service in energy_service_to_mode
+            )
+        )
+        if not energy_transfer_modes:
+            raise ValueError(
+                "ESDP requires at least one supported AC, DC, or BPT energy service"
+            )
+
+        services = []
+        seen_hlc_protocols = set()
+        for protocol in self.raw_supported_protocols or []:
+            hlc_protocol = protocol_to_hlc.get(protocol)
+            if hlc_protocol is None or hlc_protocol in seen_hlc_protocols:
+                continue
+            seen_hlc_protocols.add(hlc_protocol)
+
+            authorization_methods = self._esdp_authorization_methods(hlc_protocol)
+            if not authorization_methods:
+                continue
+            services.append(
+                {
+                    "hlcProtocol": hlc_protocol,
+                    "securityProfileTupleList": [
+                        {
+                            "securityProfile": self._esdp_security_profile(
+                                hlc_protocol
+                            ),
+                            "authorizationMethodList": authorization_methods,
+                            "energyTransferModeTupleList": [
+                                {
+                                    "energyTransferMode": energy_transfer_mode,
+                                    "controlMode": "ev-spontaneous",
+                                }
+                                for energy_transfer_mode in energy_transfer_modes
+                            ],
+                        }
+                    ],
+                }
+            )
+        if not services:
+            raise ValueError(
+                "ESDP could not derive a charging service from configured capabilities"
+            )
+        return services
+
+    def _esdp_authorization_methods(self, hlc_protocol: str):
+        configured = set(self.raw_supported_auth_modes or [])
+        methods = []
+        if "EIM" in configured:
+            methods.append("eim")
+        if "PNC" in configured:
+            if hlc_protocol == "iso-15118-2-2014":
+                methods.append("pnc-2")
+            elif hlc_protocol == "iso-15118-20-2022":
+                methods.append("pnc-20")
+        return methods
+
+    def _esdp_security_profile(self, hlc_protocol: str) -> str:
+        if (
+            hlc_protocol == "iso-15118-20-2022"
+            and self.enable_tls_1_3
+            and (self.use_tls or self.enforce_tls)
+        ):
+            return "iso-15118-20-2022"
+        if hlc_protocol == "iso-15118-2-2014" and self._uses_esdp_tls12():
+            return "iso-15118-2-2014"
+        return "tcpOnly"
+
+    def _uses_esdp_tls12(self) -> bool:
+        return bool(
+            "ISO_15118_2" in (self.raw_supported_protocols or [])
+            and (self.use_tls or self.enforce_tls)
+            and self.esdp.tls12_ca_root_key_identifiers
+        )
 
     @field_validator("max_supporting_points", mode="before")
     @classmethod

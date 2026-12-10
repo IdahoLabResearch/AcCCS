@@ -131,6 +131,23 @@ This is the section you tune to **scope a personality to one protocol**
 — set `supported_protocols: [DIN_SPEC_70121]` to refuse non-DIN
 sessions, etc.
 
+### `esdp` (EVCC only)
+
+ESDP discovery values are separate from `message_field_tree`: ESDP occurs
+before application-protocol negotiation and uses its own UDP and ASN.1 payloads.
+`ChargingServiceExtension` is generated from the shared
+`capabilities.supported_protocols`, `supported_auth_modes`, and
+`supported_energy_services` fields, plus the TLS posture. This prevents ESDP
+from advertising a different protocol, authorization method, or energy mode
+than the rest of the EVCC. The block can also advertise TLS 1.2 root-key
+identifiers, AC parameters, and eMSP support.
+
+`tls12_ca_root_key_identifiers` contains SHA-1 root-key identifiers as 40
+hexadecimal characters. They enable an ISO 15118-2 TLS profile; they are
+required when TLS is enforced for ISO 15118-2. `enabled: false` retains the
+configuration but prevents the future ESDP transport from sending discovery
+messages.
+
 ### `charge_profile`
 
 Charge-loop pacing for the simulated EV: `cycle` (target percent before
@@ -194,6 +211,7 @@ The repository ships a starter library under `personalities/`:
 | File | Protocol | Notes |
 |---|---|---|
 | `default-evcc.yaml` / `default-secc.yaml` | All | Materialised model defaults — regenerated from the Pydantic model. |
+| `esdp-evcc-example.yaml` | ESDP | Annotated EVCC discovery example that populates every optional `esdp` value. Replace its sample TLS root-key identifier before using it against a real SECC. |
 | `din_dc_extended-evcc.yaml` / `din_dc_extended-secc.yaml` | DIN 70121 | **Default `--config`** (per role). DIN-only, TLS off, `DC_extended` — the mode production vehicles request. Each `extends:` its per-role baseline. |
 | `din-evcc-baseline.yaml` / `din-secc-baseline.yaml` | DIN 70121 | Per-role DIN baselines (ADR-0006). The advertised DC energy transfer mode is single-sourced from the SECC baseline's `message_field_tree`. The full reference-charger/reference-vehicle trees land here in #73/#74. |
 | `iso2-secc-baseline.yaml` | ISO 15118-2 DC | Per-role ISO-2 **SECC** baseline (ADR-0006 / #96), seeded field-for-field from the ISO-2 DC reference capture. Every SECC-emitted ISO-2 message is tree-sourced; device files `extends:` this. |

@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 import types
 
 import pytest
 
 import app.evcc.comm_session_handler as csh
+import app.evcc.transport.udp_client as udp_client_module
 from app.evcc.transport.udp_client import UDPClient
 
 
@@ -54,6 +56,44 @@ async def _settle() -> None:
     """Let the event loop run the transport's deferred socket close."""
     for _ in range(5):
         await asyncio.sleep(0.01)
+
+
+@needs_socket
+def test_multicast_loopback_can_be_disabled():
+    sock = UDPClient._create_socket("lo", multicast_loopback=False)
+    try:
+        assert sock.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_LOOP) == 0
+    finally:
+        sock.close()
+
+
+def test_linux_fixed_port_bind_is_scoped_to_interface(monkeypatch):
+    class FakeSocket:
+        def __init__(self):
+            self.options = []
+            self.bound_address = None
+
+        def setsockopt(self, *option):
+            self.options.append(option)
+
+        def bind(self, address):
+            self.bound_address = address
+
+    sock = FakeSocket()
+    monkeypatch.setattr(udp_client_module, "platform", "linux")
+    monkeypatch.setattr(udp_client_module.socket, "SO_BINDTODEVICE", 25, raising=False)
+    monkeypatch.setattr(udp_client_module.socket, "socket", lambda **_kwargs: sock)
+    monkeypatch.setattr(udp_client_module.socket, "if_nametoindex", lambda _iface: 7)
+
+    result = UDPClient._create_socket("acccs_evcc", local_port=15202)
+
+    assert result is sock
+    assert (
+        socket.SOL_SOCKET,
+        socket.SO_BINDTODEVICE,
+        b"acccs_evcc\0",
+    ) in sock.options
+    assert sock.bound_address == ("::", 15202)
 
 
 @needs_socket
@@ -106,7 +146,13 @@ class _FakeUDPClient:
 
     instances: list = []
 
-    def __init__(self, queue, iface):
+    def __init__(
+        self,
+        queue,
+        iface,
+        local_port=None,
+        multicast_loopback=True,
+    ):
         self.closed = 0
         _FakeUDPClient.instances.append(self)
 
@@ -118,7 +164,9 @@ class _FakeUDPClient:
 
 
 def _make_handler() -> csh.CommunicationSessionHandler:
-    config = types.SimpleNamespace(sdp_retry_cycles=1)
+    config = types.SimpleNamespace(
+        sdp_retry_cycles=1, esdp=types.SimpleNamespace(enabled=False)
+    )
     codec = types.SimpleNamespace(get_version=lambda: "test-codec")
     return csh.CommunicationSessionHandler(
         config=config,
@@ -146,7 +194,9 @@ async def _drain_then(await_tasks, raise_exc):
         raise raise_exc
 
 
-async def test_handler_closes_udp_client_on_clean_cycle_end(monkeypatch, patched_handler):
+async def test_handler_closes_udp_client_on_clean_cycle_end(
+    monkeypatch, patched_handler
+):
     async def fake_wait(await_tasks, **_kwargs):
         await _drain_then(await_tasks, None)
 

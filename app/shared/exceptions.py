@@ -40,6 +40,30 @@ class InvalidSDPResponseError(Exception):
     """Is thrown when trying to create an SDP response from a bytearray"""
 
 
+class InvalidESDPMessageError(Exception):
+    """Base error raised when an ESDP payload cannot be parsed or validated."""
+
+
+class InvalidESDPExtensionsError(InvalidESDPMessageError):
+    """Raised when the ESDP extension block is malformed or inconsistent."""
+
+
+class InvalidESDPSetupRequestError(InvalidESDPMessageError):
+    """Raised when trying to create an ESDP setup request from bytes."""
+
+
+class InvalidESDPSetupResponseError(InvalidESDPMessageError):
+    """Raised when trying to create an ESDP setup response from bytes."""
+
+
+class InvalidESDPRequestError(InvalidESDPMessageError):
+    """Raised when trying to create an ESDP request from bytes."""
+
+
+class InvalidESDPResponseError(InvalidESDPMessageError):
+    """Raised when trying to create an ESDP response from bytes."""
+
+
 class SDPFailedError(Exception):
     """
     Is thrown when the SECC Discovery Protocol (SDP) failed despite running

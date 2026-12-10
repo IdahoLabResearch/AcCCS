@@ -3,8 +3,8 @@
 # The SECC half of the retired symmetric `iso2_eim_dc.yaml`. A thin device
 # override that `extends: iso2-secc-baseline` (the reference-charger tree) and pins
 # only the leaves that make this device distinguishable on the wire — here its
-# EVSEID — demonstrating the layered baseline + sparse override pattern. Every
-# other SECC wire value (the DC envelope, the isolation progression, the service
+# EVSEID and its ESDP values — demonstrating the layered baseline + sparse
+# override pattern. Every other SECC wire value (the DC envelope, the isolation progression, the service
 # advertisement) is inherited from the tree-backed baseline.
 #
 # Run an ISO-2 EIM session (TLS is off for EIM, so no PKI needed):
@@ -15,6 +15,33 @@ role: secc
 message_field_tree:
   ISO_15118_2:
     SessionSetupRes:
-      EVSEID: USFRDE9001
+      EVSEID: US*ACCCS*E0001
     CurrentDemandRes:
-      EVSEID: USFRDE9001
+      EVSEID: US*ACCCS*E0001
+
+# ESDP values based on esdp-setup-response-from-evse.bin and
+# esdp-response-from-evse.bin. The sample's DIN service is intentionally not
+# copied: this ISO-2 personality advertises only protocols it can actually run.
+esdp:
+  enabled: true
+  # Match the sample's advertised receive capacity (8192 bytes plus the V2GTP
+  # header). Peers may advertise a different receive limit in their setup.
+  max_v2gtp_message_size: 8200
+  multiplexed_enp: false
+  charging_interface:
+    charging_interface: sae-j3400
+    interface_type: connector-plug
+  # AcCCS always emits the electrical-system extension; use the system that
+  # corresponds to the sample's SAE J3400 charging interface.
+  electrical_charging_systems:
+    - sae-j3400-202409
+  ac_charging_parameters: null
+  maximum_contactor_celsius_temperature: 85
+  # The sample response contains EIM in ChargingService but no EMSPInfo.
+  emsp_info: []
+  evse_characteristics:
+    charge_point_operator: AcCCS
+    manufacturer: AcCCS
+    model: AcCCS-SECC
+    serial_number: ACCCS-SECC-0001
+    firmware_version: AcCCS-dev

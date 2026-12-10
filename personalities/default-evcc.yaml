@@ -55,3 +55,22 @@ residual:
     use_cpo_backend: false
 message_field_tree: {}
 role: evcc
+esdp:
+  enabled: true
+  max_v2gtp_message_size: 1220
+  multiplexed_enp: false
+  charging_interface:
+    charging_interface: iec-62196-3-ee
+    interface_type: socket-inlet
+  electrical_charging_systems:
+  - iec61851-23-ed3
+  control_pilot_bcb_toggle_support: []
+  tls12_ca_root_key_identifiers: []
+  emsp_info: []
+  ac_charging_parameters: null
+  maximum_contactor_celsius_temperature: 80
+  ev_characteristics:
+    world_manufacturer_identifier: 1HG
+    vehicle_descriptor_section: null
+    vehicle_indicator_section: null
+    evcc_software_version: null

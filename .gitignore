@@ -1,6 +1,7 @@
 # Ignore all zip files (probably a backup)
 .vscode/
 .claude/
+.venv/
 __pycache__/
 logs/
 scan_results/
@@ -32,3 +33,6 @@ client_keylog.log
 # is the `.jsonl` + `.yaml` pair next to each `.log`.
 tests/conformance/captures/**/*.evcc.log
 tests/conformance/captures/**/*.secc.log
+
+# ISO-hosted ESDP schema: fetched by app/shared/esdp/asn1/fetch_esdp_schema.sh
+app/shared/esdp/asn1/ESDPExtensions.asn

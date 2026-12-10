@@ -15,22 +15,28 @@ another. This replaces the per-module defensive re-registration fixture that
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
-from app.shared.exi_codec import EXI
+
+_UNSET = object()
 
 
 @pytest.fixture(autouse=True)
 def _preserve_global_exi_codec():
     """Restore the process-wide EXI codec a test may have replaced.
 
-    Reads/writes ``_codec`` directly rather than going through
-    ``get_exi_codec``/``set_exi_codec`` so a ``None`` (never-registered) state is
-    preserved faithfully — ``get_exi_codec`` would lazily instantiate a real
-    codec, and ``set_exi_codec`` cannot represent "nothing registered".
+    Avoid importing the EXI stack merely to collect a test that does not use
+    it. That keeps pure protocol-unit tests independent of the optional EXPy
+    dependency while retaining the same state-restoration guarantee once a
+    test imports the codec module.
     """
-    saved = EXI()._codec
+    exi_module = sys.modules.get("app.shared.exi_codec")
+    saved = exi_module.EXI()._codec if exi_module is not None else _UNSET
     try:
         yield
     finally:
-        EXI()._codec = saved
+        exi_module = sys.modules.get("app.shared.exi_codec")
+        if exi_module is not None:
+            exi_module.EXI()._codec = None if saved is _UNSET else saved
